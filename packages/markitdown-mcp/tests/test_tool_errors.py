@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import errno
 import os
 from pathlib import Path
@@ -40,10 +41,13 @@ def original_cause(exc):
     "uri, error_type, expected_message",
     [
         (
-            (
-                Path(__file__).resolve().parents[2]
-                / "markitdown/tests/test_files/random.bin"
-            ).as_uri(),
+            "data:application/octet-stream;base64,"
+            + base64.b64encode(
+                (
+                    Path(__file__).resolve().parents[2]
+                    / "markitdown/tests/test_files/random.bin"
+                ).read_bytes()
+            ).decode(),
             UnsupportedFormatException,
             "No converter attempted a conversion",
         ),
@@ -51,7 +55,7 @@ def original_cause(exc):
             "gopher://example.com/sample.pdf",
             ValueError,
             "Unsupported URI scheme: gopher. Supported schemes are: "
-            "file:, data:, http:, https:",
+            "data:, http:, https:",
         ),
     ],
 )
@@ -74,9 +78,7 @@ def test_http_status_is_returned_without_transport_details(monkeypatch):
         "404 Client Error: Not Found for url: https://internal.corp/sample.pdf",
         response=response,
     )
-    converter = Mock()
-    converter.convert_uri.side_effect = error
-    monkeypatch.setattr(server, "MarkItDown", Mock(return_value=converter))
+    monkeypatch.setattr(server, "fetch_public", Mock(side_effect=error))
 
     with pytest.raises(ToolError) as raised:
         call_convert()
@@ -104,9 +106,7 @@ def test_http_status_is_returned_without_transport_details(monkeypatch):
     ],
 )
 def test_network_failure_details_remain_private(monkeypatch, error):
-    converter = Mock()
-    converter.convert_uri.side_effect = error
-    monkeypatch.setattr(server, "MarkItDown", Mock(return_value=converter))
+    monkeypatch.setattr(server, "fetch_public", Mock(side_effect=error))
 
     with pytest.raises(ToolError) as raised:
         call_convert()
@@ -119,22 +119,19 @@ def test_network_failure_details_remain_private(monkeypatch, error):
     assert "proxy.internal.corp" in str(original_cause(raised.value))
 
 
-def test_local_read_failure_reports_errno_without_the_path(monkeypatch):
-    error = PermissionError(
-        errno.EACCES, os.strerror(errno.EACCES), "/srv/private/sample.pdf"
-    )
+@pytest.mark.parametrize(
+    "uri", ["file:///etc/passwd", "FILE:///etc/passwd", "/etc/passwd", "file:"]
+)
+def test_local_files_are_never_read(monkeypatch, uri):
     converter = Mock()
-    converter.convert_uri.side_effect = error
     monkeypatch.setattr(server, "MarkItDown", Mock(return_value=converter))
 
     with pytest.raises(ToolError) as raised:
-        call_convert("file:///srv/private/sample.pdf")
+        call_convert(uri)
 
-    message = str(raised.value)
     assert not isinstance(raised.value, UnexpectedToolError)
-    assert os.strerror(errno.EACCES) in message
-    assert "/srv/private/sample.pdf" not in message
-    assert "/srv/private/sample.pdf" in str(original_cause(raised.value))
+    assert "Unsupported URI scheme" in str(raised.value)
+    assert not converter.method_calls
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, MarkItDownException])
@@ -144,7 +141,7 @@ def test_unexpected_failure_details_remain_private(monkeypatch, error_type):
     monkeypatch.setattr(server, "MarkItDown", Mock(return_value=converter))
 
     with pytest.raises(UnexpectedToolError) as raised:
-        call_convert("file:///sample.pdf")
+        call_convert("data:text/plain,example")
 
     assert "internal implementation detail" not in str(raised.value)
 

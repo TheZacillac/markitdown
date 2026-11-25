@@ -6,6 +6,7 @@ handshake as well as clients that open with the 2026-07-28 `server/discover`
 request, since both are in use across MCP hosts.
 """
 
+import base64
 import json
 import os
 import subprocess
@@ -28,11 +29,8 @@ EXPECTED_MARKDOWN = "# Hello\n\nA **markitdown** fixture."
 
 @pytest.fixture
 def fixture_uri():
-    with tempfile.TemporaryDirectory() as tmpdir:
-        path = os.path.join(tmpdir, "sample.md")
-        with open(path, "w") as fh:
-            fh.write(EXPECTED_MARKDOWN + "\n")
-        yield Path(path).as_uri()
+    encoded = base64.b64encode((EXPECTED_MARKDOWN + "\n").encode()).decode()
+    return f"data:text/markdown;base64,{encoded}"
 
 
 def run_server(requests, expected_responses):
@@ -190,9 +188,8 @@ def test_conversion_errors_are_reported(modern, tmp_path, fixture_uri):
         ]
 
     failures = [
-        # The resolved local path is deliberately withheld from the client; only
-        # the errno's fixed strerror is returned.
-        ((tmp_path / "missing.md").as_uri(), "No such file or directory"),
+        # Local files are never read.
+        ((tmp_path / "missing.md").as_uri(), "Unsupported URI scheme: file"),
         ("ftp://example.com/sample.md", "Unsupported URI scheme: ftp"),
         ("data:text/plain", "Malformed data URI, missing ',' separator"),
     ]
